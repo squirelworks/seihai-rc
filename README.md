@@ -141,7 +141,8 @@ Every command takes these options where they apply:
 | `--settle MS` | For `players` and `rcs`: wait until no message has come for this long before acting (default 1000) |
 | `--secure-login`, `--server-key KEY` | For `servers`: get the RC list over Seihai's secure login, checking the listserver's Ed25519 key |
 | `--server-profile P` | How tokenized NC text is written for the server: `seihai-gserver`, `gserver-v2-seihai`, `gserver-v2-beta4` or `seihai-gserver-legacy`; by default it is read from the server's `Server:` line |
-| `--tsv`, `--json` | Machine-readable output for the list commands |
+| `--tsv` | Tab-separated output with a header for `players list`, `rcs list`, and `nc npcs` |
+| `--json` | JSON output for `players list` and `rcs list` |
 | `-v`, `--verbose` | Also show the ids of messages not printed as text |
 | `--help`, `-V`, `--version` | Print the usage or the version |
 
@@ -149,6 +150,30 @@ Options that belong to one command, such as `--set`, `--set-file`, `--script`,
 `--image`, `--out`, `--yes` and the `accounts` field options (`--email`,
 `--banned`, `--admin-level` and so on), are described for each command in
 `seihai-rc --help`.
+
+### Scripting and JSON output
+
+`players list --json` prints the player list, including other RCs.
+`rcs list --json` filters the same records to other RCs. Both write one
+JSON array followed by a newline to stdout. An empty result is `[]`.
+Login progress and errors go to stderr. Supply either `--json` or
+`--tsv` in one invocation.
+
+Every JSON record includes integer `id` and `status` fields, a `kind`
+of `player` or `rc`, and string fields `account`, `nickname`, `level`,
+and `community`.
+
+```json
+[{"id":2,"kind":"player","account":"alice","nickname":"Alice","level":"start.nw","status":0,"community":"alice"}]
+```
+
+Exit code `0` means success, including explicit help or version output.
+A command error exits with `1`. A missing command, unknown command, or
+argument parser error exits with `2`. Invoking `seihai-rc` with no
+arguments prints usage and exits with `2`.
+
+The CLI and its JSON output are part of the public interface. See the
+[versioning policy](VERSIONING.md) for compatibility rules.
 
 ## Build
 
