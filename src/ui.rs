@@ -1141,8 +1141,7 @@ mod tests {
 
         let context = egui::Context::default();
         let rendered_labels = |app: &mut App| {
-            let mut output =
-                context.run_ui(egui::RawInput::default(), |ui| app.actions_panel(ui));
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| app.actions_panel(ui));
             output.textures_delta.clear();
             output
                 .shapes
