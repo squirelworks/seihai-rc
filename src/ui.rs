@@ -10,7 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use eframe::egui;
 
 use crate::accounts::Account;
-use crate::live::{warp_command, Command, LiveSession, LoginForm, RcView, ServerKind, Status};
+use crate::live::{
+    warp_command, Command, LiveSession, LoginForm, RcView, ServerKind, Status, Update,
+};
 use crate::live_nc::{LiveNc, NcCommand, NcView, ScriptTarget};
 
 /// How often the window looks for updates when nothing else repaints it.
@@ -60,11 +62,30 @@ enum Tab {
     Server,
 }
 
+#[derive(Default)]
+struct ServerEditor {
+    text: String,
+    /// The text a readback may replace without discarding a draft.
+    replaceable_text: String,
+}
+
+impl ServerEditor {
+    fn allow_readback(&mut self) {
+        self.replaceable_text.clone_from(&self.text);
+    }
+
+    fn readback(&mut self, lines: &[String]) {
+        let text = lines.join("\n");
+        if self.text == self.replaceable_text {
+            self.text.clone_from(&text);
+        }
+        self.replaceable_text = text;
+    }
+}
+
 struct ServerTab {
     kind: ServerKind,
-    text: String,
-    /// The lines the editor was last filled from, per kind.
-    loaded: std::collections::HashMap<ServerKind, Vec<String>>,
+    editors: std::collections::HashMap<ServerKind, ServerEditor>,
     /// Kinds already asked for once on opening.
     asked: std::collections::HashSet<ServerKind>,
     save_armed: bool,
@@ -74,11 +95,17 @@ impl Default for ServerTab {
     fn default() -> Self {
         Self {
             kind: ServerKind::Options,
-            text: String::new(),
-            loaded: Default::default(),
+            editors: Default::default(),
             asked: Default::default(),
             save_armed: false,
         }
+    }
+}
+
+impl ServerTab {
+    fn select(&mut self, kind: ServerKind) {
+        self.kind = kind;
+        self.save_armed = false;
     }
 }
 
@@ -434,7 +461,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         if let Some(live) = &self.live {
             for u in live.drain() {
-                self.view.apply(u);
+                self.apply_rc_update(u);
             }
         }
         if let Some(live) = &self.nc.live {
@@ -546,6 +573,24 @@ fn confirm_button(ui: &mut egui::Ui, armed: &mut bool, label: &str) -> bool {
 }
 
 impl App {
+    fn server_editor(&mut self, kind: ServerKind) -> &mut ServerEditor {
+        let readbacks = &self.view.server;
+        self.server.editors.entry(kind).or_insert_with(|| {
+            let mut editor = ServerEditor::default();
+            if let Some(lines) = readbacks.get(&kind) {
+                editor.readback(lines);
+            }
+            editor
+        })
+    }
+
+    fn apply_rc_update(&mut self, update: Update) {
+        if let Update::ServerText { kind, lines } = &update {
+            self.server_editor(*kind).readback(lines);
+        }
+        self.view.apply(update);
+    }
+
     /// Fill forms from what arrived: an account read, a fetched file to
     /// save, a script to edit, an NPC-server address.
     fn after_updates(&mut self) {
@@ -568,13 +613,6 @@ impl App {
             }
         }
         self.nc.take_script();
-        let kind = self.server.kind;
-        if let Some(lines) = self.view.server.get(&kind) {
-            if self.server.loaded.get(&kind) != Some(lines) {
-                self.server.text = lines.join("\n");
-                self.server.loaded.insert(kind, lines.clone());
-            }
-        }
         if self.nc.addr.is_empty() {
             if let Some(a) = self.view.npc_servers.first() {
                 self.nc.addr = a.clone();
@@ -999,26 +1037,20 @@ impl App {
                     .clicked()
                     && self.server.kind != kind
                 {
-                    self.server.kind = kind;
-                    self.server.save_armed = false;
-                    self.server.text = self
-                        .view
-                        .server
-                        .get(&kind)
-                        .map(|l| l.join("\n"))
-                        .unwrap_or_default();
+                    self.server.select(kind);
                 }
             }
             ui.separator();
             let kind = self.server.kind;
             if ui.button("Read").clicked() {
-                self.server.loaded.remove(&kind);
+                self.server_editor(kind).allow_readback();
                 self.send(Command::ServerGet(kind));
             }
             if confirm_button(ui, &mut self.server.save_armed, "Save") {
-                let text = self.server.text.clone();
+                let editor = self.server_editor(kind);
+                editor.allow_readback();
+                let text = editor.text.clone();
                 self.view.expect_server_set(kind, &text);
-                self.server.loaded.remove(&kind);
                 self.send(Command::ServerSet(kind, text));
             }
             if let Some(lines) = self.view.server.get(&kind) {
@@ -1029,12 +1061,14 @@ impl App {
             ServerKind::Flags => "One flag per line, name=value. Save replaces them all.",
             _ => "One item per line. Save replaces the whole text and reads it back.",
         });
+        let kind = self.server.kind;
         egui::ScrollArea::vertical()
-            .id_salt("servertext")
+            .id_salt(("servertext", kind))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add(
-                    egui::TextEdit::multiline(&mut self.server.text)
+                    egui::TextEdit::multiline(&mut self.server_editor(kind).text)
+                        .id_salt(("servertext-input", kind))
                         .code_editor()
                         .desired_width(f32::INFINITY)
                         .desired_rows(24),
@@ -1203,6 +1237,58 @@ mod tests {
     }
 
     #[test]
+    fn server_drafts_survive_switching_sections_and_unrelated_readback() {
+        use ServerKind::{Flags, Folders, Options};
+
+        let mut app = App::new(LoginForm::default());
+        app.view
+            .server
+            .insert(Options, vec!["description=Current".into()]);
+        assert_eq!(app.server_editor(Options).text, "description=Current");
+        app.server_editor(Options).text = "description=Draft".into();
+        app.server.save_armed = true;
+
+        app.server.select(Folders);
+        assert!(!app.server.save_armed);
+        app.apply_rc_update(Update::ServerText {
+            kind: Folders,
+            lines: vec!["fixture-folder".into()],
+        });
+        assert_eq!(app.server_editor(Folders).text, "fixture-folder");
+        app.server_editor(Folders).text = "fixture-other-folder".into();
+
+        app.apply_rc_update(Update::ServerText {
+            kind: Flags,
+            lines: vec!["fixture=1".into()],
+        });
+        app.apply_rc_update(Update::ServerText {
+            kind: Options,
+            lines: vec!["description=Unsolicited".into()],
+        });
+        app.server.select(Options);
+        assert_eq!(app.server_editor(Options).text, "description=Draft");
+        app.server.select(Folders);
+        assert_eq!(app.server_editor(Folders).text, "fixture-other-folder");
+        assert_eq!(app.server_editor(Flags).text, "fixture=1");
+    }
+
+    #[test]
+    fn requested_server_readback_replaces_only_the_text_present_at_request() {
+        let mut editor = ServerEditor::default();
+        editor.readback(&["description=Current".into()]);
+        editor.text = "description=Discarded draft".into();
+        editor.allow_readback();
+        editor.readback(&["description=Current".into()]);
+        assert_eq!(editor.text, "description=Current");
+
+        editor.text = "description=Submitted".into();
+        editor.allow_readback();
+        editor.text = "description=Edited while waiting".into();
+        editor.readback(&["description=Submitted".into()]);
+        assert_eq!(editor.text, "description=Edited while waiting");
+    }
+
+    #[test]
     fn another_login_clears_the_previous_servers_editors_and_confirmations() {
         let mut app = App::new(LoginForm::default());
         app.tab = Tab::Server;
@@ -1217,11 +1303,8 @@ mod tests {
         app.nc.target = Some(ScriptTarget::Npc(42));
         app.nc.text = "old script".into();
         app.nc.delete_armed = true;
-        app.server.text = "old options".into();
+        app.server_editor(ServerKind::Options).text = "old options".into();
         app.server.asked.insert(ServerKind::Options);
-        app.server
-            .loaded
-            .insert(ServerKind::Options, vec!["old options".into()]);
         app.server.save_armed = true;
         app.actions.kick_armed = Some(7);
         app.chat = "old chat".into();
@@ -1241,12 +1324,11 @@ mod tests {
         assert!(app.nc.text.is_empty());
         assert!(!app.nc.delete_armed);
         assert!(app.nc.live.is_none());
-        assert!(app.server.text.is_empty());
+        assert!(app.server.editors.is_empty());
         assert!(
             app.server.asked.is_empty(),
             "the new server needs a fresh read"
         );
-        assert!(app.server.loaded.is_empty());
         assert!(!app.server.save_armed);
         assert!(app.actions.kick_armed.is_none());
         assert!(app.chat.is_empty());
