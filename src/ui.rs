@@ -1421,6 +1421,7 @@ mod tests {
 #[cfg(test)]
 mod file_download_tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn download_keeps_its_destination_and_clears_on_terminal_updates() {
