@@ -336,6 +336,13 @@ impl App {
         };
         ui.heading(format!("{} {}", e.id, e.account));
         ui.label(format!("nickname: {}", e.nickname));
+        ui.label(format!("status: {}", e.status));
+        let community = if e.community.is_empty() {
+            "(none)"
+        } else {
+            &e.community
+        };
+        ui.label(format!("community: {community}"));
         if !e.is_rc() {
             ui.label(format!("level: {}", e.level));
         }
@@ -1126,6 +1133,75 @@ mod nc_editor_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_player_and_rc_show_current_status_and_community() {
+        use crate::live::Update;
+        use crate::rc::{Event, PlayerEntry};
+
+        let context = egui::Context::default();
+        let rendered_labels = |app: &mut App| {
+            let mut output =
+                context.run_ui(egui::RawInput::default(), |ui| app.actions_panel(ui));
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::epaint::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let mut app = App::new(LoginForm::default());
+        let mut player = PlayerEntry {
+            id: 7,
+            account: "fixture-player".into(),
+            level: "fixture.nw".into(),
+            status: 2,
+            community: "Fixture community".into(),
+            ..Default::default()
+        };
+        let rc = PlayerEntry {
+            id: 8,
+            account: "fixture-rc".into(),
+            level: " ".into(),
+            ..Default::default()
+        };
+        app.view
+            .apply(Update::Event(Event::AddPlayer(player.clone())));
+        app.view.apply(Update::Event(Event::AddPlayer(rc)));
+
+        app.selected = Some(player.id);
+        let labels = rendered_labels(&mut app);
+        assert!(labels.iter().any(|text| text == "status: 2"));
+        assert!(labels
+            .iter()
+            .any(|text| text == "community: Fixture community"));
+        assert!(labels.iter().any(|text| text == "level: fixture.nw"));
+
+        player.status = 3;
+        player.community = "Updated community".into();
+        app.view
+            .apply(Update::Event(Event::UpdatePlayer(player.clone())));
+        let labels = rendered_labels(&mut app);
+        assert!(labels.iter().any(|text| text == "status: 3"));
+        assert!(labels
+            .iter()
+            .any(|text| text == "community: Updated community"));
+        assert!(!labels.iter().any(|text| text == "status: 2"));
+        assert!(!labels
+            .iter()
+            .any(|text| text == "community: Fixture community"));
+        assert_eq!(app.selected, Some(player.id));
+
+        app.selected = Some(8);
+        let labels = rendered_labels(&mut app);
+        assert!(labels.iter().any(|text| text == "status: 0"));
+        assert!(labels.iter().any(|text| text == "community: (none)"));
+        assert!(!labels.iter().any(|text| text.starts_with("level: ")));
+    }
 
     #[test]
     fn another_login_clears_the_previous_servers_editors_and_confirmations() {
