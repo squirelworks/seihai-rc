@@ -443,16 +443,30 @@ impl App {
                     .desired_width(ui.available_width() - 220.0),
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui.button("Send").clicked() || enter) && !self.chat.is_empty() {
-                let line = std::mem::take(&mut self.chat);
+            if let Some(line) = (ui.button("Send").clicked() || enter)
+                .then(|| take_chat_draft(&mut self.chat))
+                .flatten()
+            {
                 self.send(Command::Chat(line));
                 edit.request_focus();
             }
-            if ui.button("Message all").clicked() && !self.chat.is_empty() {
-                let text = std::mem::take(&mut self.chat);
+            if let Some(text) = ui
+                .button("Message all")
+                .clicked()
+                .then(|| take_chat_draft(&mut self.chat))
+                .flatten()
+            {
                 self.send(Command::AdminAll(text));
             }
         });
+    }
+}
+
+fn take_chat_draft(draft: &mut String) -> Option<String> {
+    if draft.trim().is_empty() {
+        None
+    } else {
+        Some(std::mem::take(draft))
     }
 }
 
@@ -1074,6 +1088,23 @@ impl App {
                         .desired_rows(24),
                 );
             });
+    }
+}
+
+#[cfg(test)]
+mod chat_tests {
+    use super::take_chat_draft;
+
+    #[test]
+    fn blank_chat_drafts_are_not_consumed() {
+        for draft in ["", " ", "\t  ", "\u{a0}"] {
+            let mut text = draft.to_owned();
+            assert_eq!(take_chat_draft(&mut text), None);
+            assert_eq!(text, draft);
+        }
+        let mut text = "  hello  ".to_owned();
+        assert_eq!(take_chat_draft(&mut text).as_deref(), Some("  hello  "));
+        assert!(text.is_empty());
     }
 }
 
