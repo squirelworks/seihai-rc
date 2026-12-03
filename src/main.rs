@@ -270,6 +270,8 @@ OPTIONS:
 #[derive(Default)]
 struct Opts {
     cmd: Vec<String>,
+    help: bool,
+    version: bool,
     server: Option<String>,
     listserver: Option<String>,
     pick: Option<String>,
@@ -340,6 +342,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--no-nick" => o.no_nick = true,
             "--identity" => o.identity = Some(val!(&a)),
             "--say" => o.say = Some(val!(&a)),
+            "--help" | "-h" => o.help = true,
+            "--version" | "-V" => o.version = true,
             "--discover" => o.discover = Some(val!(&a)),
             "--script" => {
                 let takes_value = it.peek().is_some_and(|next| !next.starts_with('-'));
@@ -2390,17 +2394,9 @@ fn cmd_nc_weapon_delete(o: &Opts, name: &str) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("seihai-rc {}", env!("CARGO_PKG_VERSION"));
-        return ExitCode::SUCCESS;
-    }
-    if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
+    if args.is_empty() {
         print!("{USAGE}");
-        return if args.is_empty() {
-            ExitCode::from(2)
-        } else {
-            ExitCode::SUCCESS
-        };
+        return ExitCode::from(2);
     }
     let o = match parse_args(args.into_iter()) {
         Ok(o) => o,
@@ -2409,6 +2405,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if o.version {
+        println!("seihai-rc {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    if o.help {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let cmd: Vec<&str> = o.cmd.iter().map(String::as_str).collect();
     let result = match cmd.as_slice() {
         ["servers"] => cmd_servers(&o),
@@ -2488,6 +2492,37 @@ mod tests {
 
     fn args(s: &str) -> impl Iterator<Item = String> + '_ {
         s.split_whitespace().map(String::from)
+    }
+
+    #[test]
+    fn help_and_version_tokens_are_literal_option_values() {
+        for text in ["--help", "-h", "--version", "-V"] {
+            let o = parse_args(["login", "--say", text].into_iter().map(String::from)).unwrap();
+            assert_eq!(o.say.as_deref(), Some(text));
+            assert!(!o.help && !o.version);
+        }
+        assert!(parse_args(args("gui --help")).unwrap().help);
+        assert!(parse_args(args("-V")).unwrap().version);
+    }
+
+    #[test]
+    fn malformed_arguments_take_priority_over_info_flags() {
+        assert_eq!(
+            parse_args(args("--unknown --help")).err().as_deref(),
+            Some("unknown option --unknown")
+        );
+        assert_eq!(
+            parse_args(args("--timeout nope --version"))
+                .err()
+                .as_deref(),
+            Some("--timeout: not a number: nope")
+        );
+    }
+
+    #[test]
+    fn permits_both_standalone_info_flags() {
+        let o = parse_args(args("--help --version")).unwrap();
+        assert!(o.help && o.version);
     }
 
     #[test]
