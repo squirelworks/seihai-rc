@@ -145,6 +145,8 @@ pub enum Update {
     Dir { dir: String, names: Vec<String> },
     /// A file's bytes.
     File { path: String, data: Vec<u8> },
+    /// A file fetch failed.
+    FileFailed { path: String, reason: String },
     /// Server options, folder config or flags as read, one per line.
     ServerText {
         kind: ServerKind,
@@ -399,7 +401,10 @@ fn execute(s: &mut Session, c: Command, timeout: Duration, updates: &Sender<Upda
         Command::FilesList(dir) => list(s, &dir),
         Command::FileGet(path) => match s.get_file(&path, timeout) {
             Ok(data) => send(Update::File { path, data }),
-            Err(e) => send(Update::Error(format!("get {path}: {e}"))),
+            Err(e) => send(Update::FileFailed {
+                path,
+                reason: e.to_string(),
+            }),
         },
         Command::FilePut { path, data } => {
             let n = data.len();
@@ -588,6 +593,9 @@ impl RcView {
             Update::File { path, data } => {
                 self.push(format!("[file] {path}: {} bytes", data.len()));
                 self.file = Some((path, data));
+            }
+            Update::FileFailed { path, reason } => {
+                self.push(format!("[error] get {path}: {reason}"))
             }
             Update::ServerText { kind, lines } => {
                 if let Some((want_kind, want)) = self.server_sent.take() {

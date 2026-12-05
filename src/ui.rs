@@ -145,6 +145,33 @@ struct FilesTab {
     delete_armed: bool,
 }
 
+impl FilesTab {
+    fn begin_download(
+        &mut self,
+        path: String,
+        local: String,
+        send: impl FnOnce(Command) -> bool,
+    ) -> bool {
+        if self.save_to.is_some() || !send(Command::FileGet(path.clone())) {
+            return false;
+        }
+        self.save_to = Some((path, local));
+        true
+    }
+
+    fn take_download_destination(&mut self, path: &str) -> Option<String> {
+        if self
+            .save_to
+            .as_ref()
+            .is_some_and(|(wanted, _)| wanted == path)
+        {
+            self.save_to.take().map(|(_, local)| local)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Default)]
 struct NcTab {
     addr: String,
@@ -599,10 +626,34 @@ impl App {
     }
 
     fn apply_rc_update(&mut self, update: Update) {
-        if let Update::ServerText { kind, lines } = &update {
-            self.server_editor(*kind).readback(lines);
-        }
+        let saved = match &update {
+            Update::ServerText { kind, lines } => {
+                self.server_editor(*kind).readback(lines);
+                None
+            }
+            Update::File { path, data } => {
+                self.files.take_download_destination(path).map(|local| {
+                    match std::fs::write(&local, data) {
+                        Ok(()) => format!("[saved] {path} to {local} ({} bytes)", data.len()),
+                        Err(e) => format!("[error] could not write {local}: {e}"),
+                    }
+                })
+            }
+            Update::FileFailed { path, .. } => {
+                self.files.take_download_destination(path);
+                None
+            }
+            Update::Closed(_) | Update::LoginFailed(_) => {
+                self.files.save_to = None;
+                None
+            }
+            _ => None,
+        };
         self.view.apply(update);
+        if let Some(line) = saved {
+            self.view.log.push(line);
+            self.view.file = None;
+        }
     }
 
     /// Fill forms from what arrived: an account read, a fetched file to
@@ -614,17 +665,6 @@ impl App {
             self.accounts.reason = a.ban_reason.join("\n");
             self.accounts.edit = a.clone();
             self.accounts.loaded = Some(a);
-        }
-        if let (Some((path, data)), Some((want, local))) = (&self.view.file, &self.files.save_to) {
-            if path == want {
-                let line = match std::fs::write(local, data) {
-                    Ok(()) => format!("[saved] {path} to {local} ({} bytes)", data.len()),
-                    Err(e) => format!("[error] could not write {local}: {e}"),
-                };
-                self.view.log.push(line);
-                self.files.save_to = None;
-                self.view.file = None;
-            }
         }
         self.nc.take_script();
         if self.nc.addr.is_empty() {
@@ -800,13 +840,25 @@ impl App {
                 return;
             };
             ui.heading(&path);
-            if ui.button("Download to the local file").clicked() {
+            if ui
+                .add_enabled(
+                    self.files.save_to.is_none(),
+                    egui::Button::new("Download to the local file"),
+                )
+                .clicked()
+            {
                 if local.is_empty() {
                     self.view.log.push("[error] give a local file".into());
-                } else {
-                    self.files.save_to = Some((path.clone(), local.clone()));
-                    self.send(Command::FileGet(path.clone()));
+                } else if !self.files.begin_download(path.clone(), local, |command| {
+                    self.live.as_ref().is_some_and(|live| live.send(command))
+                }) {
+                    self.view
+                        .log
+                        .push("[error] could not start download".into());
                 }
+            }
+            if self.files.save_to.is_some() {
+                ui.label("Download pending.");
             }
             ui.horizontal(|ui| {
                 ui.text_edit_singleline(&mut self.files.new_name);
@@ -1363,5 +1415,83 @@ mod tests {
         assert!(!app.server.save_armed);
         assert!(app.actions.kick_armed.is_none());
         assert!(app.chat.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod file_download_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn download_keeps_its_destination_and_clears_on_terminal_updates() {
+        let root = std::env::temp_dir().join(format!("seihai-rc-download-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        struct OwnedDir(PathBuf);
+        impl Drop for OwnedDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = OwnedDir(root);
+        let first = root.0.join("first.txt");
+        let second = root.0.join("second.txt");
+        let first_arg = first.to_str().unwrap().to_owned();
+        let second_arg = second.to_str().unwrap().to_owned();
+        let mut app = App::new(LoginForm::default());
+
+        assert!(!app
+            .files
+            .begin_download("first.txt".into(), first_arg.clone(), |_| false));
+        assert!(app.files.save_to.is_none());
+        assert!(app
+            .files
+            .begin_download("first.txt".into(), first_arg.clone(), |c| {
+                matches!(c, Command::FileGet(path) if path == "first.txt")
+            }));
+        assert!(!app
+            .files
+            .begin_download("second.txt".into(), second_arg.clone(), |_| {
+                panic!("second download must not be sent while the first is pending")
+            }));
+        app.apply_rc_update(Update::FileFailed {
+            path: "unrelated.txt".into(),
+            reason: "fixture".into(),
+        });
+        assert!(app.files.save_to.is_some());
+        app.apply_rc_update(Update::File {
+            path: "first.txt".into(),
+            data: b"first".to_vec(),
+        });
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        assert!(!second.exists());
+        assert!(app.files.save_to.is_none());
+
+        assert!(app
+            .files
+            .begin_download("second.txt".into(), second_arg.clone(), |_| true));
+        app.apply_rc_update(Update::FileFailed {
+            path: "second.txt".into(),
+            reason: "fixture".into(),
+        });
+        assert!(app.files.save_to.is_none());
+        assert!(!second.exists());
+
+        assert!(app
+            .files
+            .begin_download("second.txt".into(), second_arg, |_| true));
+        app.apply_rc_update(Update::Closed("fixture disconnect".into()));
+        assert!(app.files.save_to.is_none());
+        app.apply_rc_update(Update::File {
+            path: "second.txt".into(),
+            data: b"late".to_vec(),
+        });
+        assert!(!second.exists());
+
+        assert!(app
+            .files
+            .begin_download("first.txt".into(), first_arg, |_| true));
+        app.reset_server_tabs();
+        assert!(app.files.save_to.is_none());
     }
 }
